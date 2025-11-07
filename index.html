@@ -1,0 +1,831 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>نظام حضور — بصمة الوجه (GitHub Pages Ready)</title>
+
+<!-- TensorFlow.js + face-api.js (HTTPS) -->
+<script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+
+<style>
+  :root{
+    --bg:#0b1220; --card:#111a2c; --muted:#8aa0bd; --text:#e5e7eb;
+    --primary:#4f46e5; --stroke:#1f2937; --ok:#10b981; --warn:#f59e0b; --err:#ef4444;
+    --radius:14px; --pad:14px; --font: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Noto Kufi Arabic", "Noto Sans Arabic", Tahoma, Arial, sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0; font-family:var(--font); background:linear-gradient(180deg,#0a0f1e,#0b1220 40%,#0b1220); color:var(--text)}
+  .wrap{max-width:1200px; margin:24px auto; padding:0 16px}
+  h1{font-size:24px; margin:0 0 14px}
+  h3{margin:0 0 8px}
+  .card{background:var(--card); border:1px solid var(--stroke); border-radius:var(--radius); padding:var(--pad); margin-bottom:14px}
+  .grid{display:grid; gap:12px}
+  .g2{grid-template-columns:repeat(2, minmax(0,1fr))}
+  @media (max-width:900px){.g2{grid-template-columns:1fr}}
+  label{font-size:13px; color:var(--muted)}
+  input,select,textarea{width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--stroke); background:#0f1729; color:#e5e7eb}
+  .row{display:flex; gap:8px; flex-wrap:wrap; align-items:center}
+  .btn{padding:10px 14px; border-radius:12px; border:1px solid var(--stroke); background:#0f1729; color:#e5e7eb; cursor:pointer}
+  .btn.primary{background:var(--primary); border-color:var(--primary)}
+  .btn.ok{background:var(--ok); border-color:var(--ok); color:#062216}
+  .btn.warn{background:var(--warn); border-color:var(--warn); color:#2b1a05}
+  .btn.err{background:var(--err); border-color:var(--err)}
+  table{width:100%; border-collapse:collapse; border:1px solid var(--stroke)}
+  th,td{border-top:1px solid var(--stroke); border-left:1px solid var(--stroke); padding:8px 10px; font-size:14px}
+  th{background:#0f1729; color:#cbd5e1; position:sticky; top:0}
+  .pill{display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; border:1px solid var(--stroke); color:#dbeafe; background:#0c1a3a}
+  .hint{font-size:12px; color:var(--muted)}
+  .video-wrap{position:relative; background:#0f1729; border:1px dashed var(--stroke); border-radius:12px; padding:8px}
+  video{width:100%; border-radius:10px; background:#000}
+  .mono{font-family: ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace}
+  .danger{color:#fecaca}
+  .success{color:#bbf7d0}
+  .topbar{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px}
+  .badge{font-size:12px; padding:2px 8px; border:1px solid var(--stroke); border-radius:999px}
+  .divider{height:1px; background:var(--stroke); margin:8px 0}
+  .no-print{display:block}
+  @media print{ .no-print{display:none !important} }
+</style>
+
+<script>
+  // ===== (1) إجبار HTTPS على أي نطاق عام (السماح لـ localhost فقط) =====
+  if (location.protocol !== 'https:' &&
+      location.hostname !== 'localhost' &&
+      location.hostname !== '127.0.0.1') {
+    location.replace('https://' + location.host + location.pathname + location.search);
+  }
+</script>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="topbar no-print">
+    <h1>نظام حضور — بصمة الوجه</h1>
+    <div class="row">
+      <span>الدور: <span id="whoRole" class="badge">-</span></span>
+      <button id="btnLogout" class="btn">تسجيل خروج</button>
+    </div>
+  </div>
+
+  <!-- شاشة الدخول -->
+  <section id="loginView" class="card">
+    <h3>تسجيل الدخول</h3>
+    <div class="row">
+      <label>اختر الدور</label>
+      <select id="loginRole" style="max-width:220px">
+        <option value="admin">مسؤول (admin)</option>
+        <option value="operator">مستخدم (operator)</option>
+      </select>
+      <label>PIN</label>
+      <input id="loginPin" type="password" placeholder="PIN" style="max-width:180px"/>
+      <button id="loginBtn" class="btn primary">دخول</button>
+    </div>
+    <p class="hint">افتراضيًا: admin=1234 ، operator=0000 — يمكن تغييرها من إعدادات المسؤول.</p>
+    <div id="loginMsg" class="hint danger"></div>
+  </section>
+
+  <!-- واجهة المستخدم (المُشغّل) -->
+  <section id="operatorView" class="card" hidden>
+    <h3>المسّاح (بصمة الوجه)</h3>
+    <div class="row">
+      <button id="opLoadModels" class="btn">تحميل النماذج</button>
+      <select id="opCamera" style="max-width:260px"></select>
+      <button id="opStart" class="btn primary">تشغيل الكاميرا</button>
+      <button id="opStop" class="btn">إيقاف</button>
+      <label>عتبة المطابقة</label>
+      <input id="opThresh" type="number" step="0.01" value="0.45" style="width:120px">
+    </div>
+    <div class="video-wrap" style="margin-top:8px">
+      <video id="opVideo" playsinline></video>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <span id="opMsg" class="hint"></span>
+    </div>
+
+    <div class="divider"></div>
+
+    <h3>سجلات اليوم</h3>
+    <div class="row" style="margin-bottom:8px">
+      <input type="date" id="opLogsDate">
+      <button id="opExportCSV" class="btn">تصدير CSV</button>
+    </div>
+    <div style="max-height:320px; overflow:auto">
+      <table>
+        <thead><tr><th>الوقت</th><th>الموظف</th><th>العملية</th><th>الطريقة</th></tr></thead>
+        <tbody id="opLogsBody"></tbody>
+      </table>
+    </div>
+
+    <div class="divider"></div>
+
+    <h3>التقرير اليومي</h3>
+    <div class="row">
+      <input type="date" id="opReportDate">
+      <button id="opRefreshReport" class="btn">تحديث</button>
+      <button id="opExportReportCSV" class="btn">تصدير التقرير CSV</button>
+    </div>
+    <div style="max-height:360px; overflow:auto; margin-top:8px">
+      <table>
+        <thead><tr><th>#</th><th>الموظف</th><th>أول دخول</th><th>آخر خروج</th><th>مجموع الدقائق</th><th>التأخير</th></tr></thead>
+        <tbody id="opReportBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- واجهة المسؤول -->
+  <section id="adminView" hidden>
+    <!-- نماذج + تسجيل بصمات -->
+    <section class="card">
+      <h3>النماذج وتسجيل بصمات الوجه — للمسؤول</h3>
+      <div class="row">
+        <input id="modelsUrl" value="https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js/models" style="min-width:320px"/>
+        <button id="adLoadModels" class="btn">تحميل النماذج</button>
+        <button id="adWarmup" class="btn">تهيئة سريعة</button>
+        <span id="modelsStatus" class="hint"></span>
+      </div>
+      <div class="grid g2" style="margin-top:8px">
+        <div>
+          <div class="row">
+            <select id="enrolEmp" style="max-width:260px"></select>
+            <select id="enrolCamera" style="max-width:260px"></select>
+            <button id="startEnroll" class="btn primary">تشغيل كاميرا التسجيل</button>
+            <button id="captureFace" class="btn ok">التقاط بصمة</button>
+            <button id="stopEnroll" class="btn">إيقاف</button>
+            <button id="testDetect" class="btn">اختبار التعرف</button>
+          </div>
+          <div class="video-wrap" style="margin-top:8px">
+            <video id="enrolVideo" playsinline></video>
+          </div>
+          <div class="row" style="margin-top:6px">
+            <span id="enrolMsg" class="hint"></span>
+          </div>
+        </div>
+        <div>
+          <h4>لوحة التشخيص</h4>
+          <pre id="diag" class="mono" style="white-space:pre-wrap; background:#0f1729; border:1px dashed var(--stroke); border-radius:10px; padding:8px; min-height:120px"></pre>
+          <p class="hint">
+            نصائح: أصل آمن (HTTPS/localhost) — أعطي إذن الكاميرا — اختاري الكاميرا الصحيحة — إضاءة جيدة — انتظري تشغيل الفيديو قبل الالتقاط.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- الموظفون -->
+    <section class="card">
+      <h3>الموظفون</h3>
+      <div class="grid g2">
+        <div>
+          <div class="grid">
+            <div><label>الاسم</label><input id="empName" placeholder="الاسم الكامل"></div>
+            <div><label>القسم</label><input id="empDept" placeholder="تقنية المعلومات"></div>
+            <div><label>الوظيفة</label><input id="empRole" placeholder="مبرمج / محاسب ..."></div>
+            <div><label>الهاتف</label><input id="empPhone" placeholder="+964..."></div>
+            <div><label>الكود (تعريف داخلي)</label><input id="empCode" placeholder="EMP-xxxxx"></div>
+            <div>
+              <label>صورة الموظف (اختياري للبطاقة)</label>
+              <input id="empPhoto" type="file" accept="image/*">
+            </div>
+            <div class="row">
+              <button id="saveEmp" class="btn ok">حفظ</button>
+              <button id="resetEmp" class="btn">مسح الحقول</button>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="row" style="margin-bottom:8px">
+            <input id="empSearch" placeholder="بحث بالاسم/القسم/الكود">
+            <button id="exportEmpsJSON" class="btn">تصدير JSON</button>
+            <label class="btn" style="cursor:pointer">
+              استيراد JSON
+              <input id="importEmpsJSON" type="file" accept="application/json" hidden>
+            </label>
+          </div>
+          <div style="max-height:360px; overflow:auto">
+            <table>
+              <thead><tr><th>#</th><th>الاسم</th><th>القسم</th><th>الوظيفة</th><th>الكود</th><th>بصمات</th><th>حذف</th></tr></thead>
+              <tbody id="empsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- سجلات + تقرير للمسؤول -->
+    <section class="card">
+      <h3>السجلات</h3>
+      <div class="row" style="margin-bottom:8px">
+        <input type="date" id="adLogsDate">
+        <button id="adExportCSV" class="btn">تصدير CSV</button>
+      </div>
+      <div style="max-height:320px; overflow:auto">
+        <table>
+          <thead><tr><th>الوقت</th><th>الموظف</th><th>العملية</th><th>الطريقة</th></tr></thead>
+          <tbody id="adLogsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>التقرير اليومي</h3>
+      <div class="row">
+        <input type="date" id="adReportDate">
+        <button id="adRefreshReport" class="btn">تحديث</button>
+        <button id="adExportReportCSV" class="btn">تصدير التقرير CSV</button>
+      </div>
+      <div style="max-height:360px; overflow:auto; margin-top:8px">
+        <table>
+          <thead><tr><th>#</th><th>الموظف</th><th>أول دخول</th><th>آخر خروج</th><th>مجموع الدقائق</th><th>التأخير</th></tr></thead>
+          <tbody id="adReportBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- إعدادات -->
+    <section class="card">
+      <h3>الإعدادات</h3>
+      <div class="row">
+        <label>بداية الدوام</label><input id="startTime" type="time" value="08:00" style="max-width:140px">
+        <label>نهاية الدوام</label><input id="endTime" type="time" value="16:00" style="max-width:140px">
+        <label>دقائق السماح</label><input id="graceMins" type="number" min="0" value="10" style="max-width:120px">
+        <button id="saveSettings" class="btn ok">حفظ الإعدادات</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label class="pill">admin PIN</label><input id="pinAdmin" placeholder="1234" style="max-width:140px">
+        <label class="pill">operator PIN</label><input id="pinOp" placeholder="0000" style="max-width:140px">
+        <button id="savePins" class="btn">حفظ PINs</button>
+      </div>
+      <div class="divider"></div>
+      <div class="row">
+        <button id="exportBackup" class="btn">تصدير نسخة احتياطية</button>
+        <label class="btn" style="cursor:pointer">
+          استيراد نسخة
+          <input id="importBackup" type="file" accept="application/json" hidden>
+        </label>
+        <button id="wipeAll" class="btn err">حذف نهائي (محليًا)</button>
+      </div>
+    </section>
+  </section>
+
+</div>
+
+<script>
+/* ============ الحالة والتخزين ============ */
+const STORAGE_KEY='att_face_pages_v2';
+const state={
+  employees:[],
+  logs:[],
+  settings:{start:'08:00',end:'16:00',grace:10,pins:{admin:'1234',operator:'0000'}}
+};
+const session={role:null};
+
+function loadState(){
+  const raw=localStorage.getItem(STORAGE_KEY);
+  if(!raw){ saveState(); return; }
+  try{
+    const p=JSON.parse(raw);
+    state.employees=p.employees||[];
+    state.logs=p.logs||[];
+    state.settings=p.settings||state.settings;
+  }catch{ saveState(); }
+}
+function saveState(){
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  refreshAllUI();
+}
+
+/* ============ وقت/تاريخ ============ */
+const pad=n=>String(n).padStart(2,'0');
+const fmtDT=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const toDateInputValue=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+function parseDateInput(s){ const [y,m,da]=s.split('-').map(Number); return new Date(y,m-1,da,0,0,0,0); }
+function dayBounds(dateStr){ const d0=parseDateInput(dateStr); const d1=new Date(d0); d1.setDate(d1.getDate()+1); return [d0.getTime(), d1.getTime()]; }
+function pairSessions(entries){
+  const pairs=[]; let openIn=null;
+  for(const e of entries){
+    if(e.type==='in'){ if(openIn==null) openIn=e.when; else { pairs.push([openIn,e.when]); openIn=e.when; } }
+    else if(e.type==='out'){ if(openIn!=null){ pairs.push([openIn,e.when]); openIn=null; } }
+  }
+  if(openIn!=null){ pairs.push([openIn,openIn]); }
+  return pairs;
+}
+function minutesBetween(pairs, from, to){
+  let mins=0;
+  for(const [a,b] of pairs){
+    const s=Math.max(a,from), e=Math.min(b,to);
+    if(e>s) mins+=Math.round((e-s)/60000);
+  }
+  return mins;
+}
+
+/* ============ عناصر عامة ============ */
+const loginView = document.getElementById('loginView');
+const operatorView = document.getElementById('operatorView');
+const adminView = document.getElementById('adminView');
+const whoRole = document.getElementById('whoRole');
+const btnLogout = document.getElementById('btnLogout');
+
+function showOnly(view){
+  loginView.hidden = view!=='login';
+  operatorView.hidden = view!=='operator';
+  adminView.hidden = view!=='admin';
+}
+
+/* ============ تسجيل الدخول ============ */
+const loginRole = document.getElementById('loginRole');
+const loginPin = document.getElementById('loginPin');
+const loginBtn = document.getElementById('loginBtn');
+const loginMsg = document.getElementById('loginMsg');
+
+loginBtn.addEventListener('click', ()=>{
+  const role=loginRole.value;
+  const pin=loginPin.value.trim();
+  if(role==='admin' && pin===state.settings.pins.admin){
+    session.role='admin'; whoRole.textContent='admin'; showOnly('admin');
+  }else if(role==='operator' && pin===state.settings.pins.operator){
+    session.role='operator'; whoRole.textContent='operator'; showOnly('operator');
+  }else{
+    loginMsg.textContent='PIN غير صحيح'; return;
+  }
+  loginMsg.textContent='';
+});
+btnLogout.addEventListener('click', ()=>{ session.role=null; whoRole.textContent='-'; showOnly('login'); });
+
+/* ============ موظفون (مسؤول) ============ */
+const empName=document.getElementById('empName');
+const empDept=document.getElementById('empDept');
+const empRole=document.getElementById('empRole');
+const empPhone=document.getElementById('empPhone');
+const empCode=document.getElementById('empCode');
+const empPhoto=document.getElementById('empPhoto');
+const saveEmp=document.getElementById('saveEmp');
+const resetEmp=document.getElementById('resetEmp');
+const empSearch=document.getElementById('empSearch');
+const empsBody=document.getElementById('empsBody');
+const exportEmpsJSON=document.getElementById('exportEmpsJSON');
+const importEmpsJSON=document.getElementById('importEmpsJSON');
+let selectedEmpId=null;
+
+function genCode(){ return 'EMP-' + Math.random().toString(16).slice(2,8); }
+function clearEmpForm(){ empName.value=empDept.value=empRole.value=empPhone.value=empCode.value=''; empPhoto.value=''; selectedEmpId=null; }
+function fileToDataURL(file){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(file); }); }
+
+saveEmp?.addEventListener('click', async ()=>{
+  if(session.role!=='admin'){ alert('فقط المسؤول'); return; }
+  const name=empName.value.trim(); if(!name){ alert('ادخلي الاسم'); return; }
+  let code=empCode.value.trim(); if(!code) code=genCode();
+  const exists=state.employees.some(e=>e.code===code && e.id!==selectedEmpId);
+  if(exists){ alert('الكود مستخدم.'); return; }
+  let photo=null; if(empPhoto.files && empPhoto.files[0]) photo=await fileToDataURL(empPhoto.files[0]);
+
+  if(selectedEmpId){
+    const i=state.employees.findIndex(e=>e.id===selectedEmpId);
+    if(i>-1){
+      state.employees[i]={...state.employees[i], name,dept:empDept.value.trim(),role:empRole.value.trim(),phone:empPhone.value.trim(),code, photo: photo ?? state.employees[i].photo ?? null, faces: state.employees[i].faces||[]};
+    }
+  }else{
+    state.employees.push({id:crypto.randomUUID(), name,dept:empDept.value.trim(),role:empRole.value.trim(),phone:empPhone.value.trim(),code, photo, faces:[]});
+  }
+  saveState(); clearEmpForm();
+});
+resetEmp?.addEventListener('click', clearEmpForm);
+
+function renderEmployees(){
+  if(!empsBody) return;
+  const q=(empSearch.value||'').toLowerCase();
+  empsBody.innerHTML='';
+  state.employees
+    .filter(e=>!q || [e.name,e.dept,e.role,e.code].some(v=>(v||'').toLowerCase().includes(q)))
+    .forEach((e,i)=>{
+      const tr=document.createElement('tr');
+      tr.innerHTML=`
+        <td>${i+1}</td>
+        <td><button class="btn" data-edit="${e.id}">${e.name}</button></td>
+        <td>${e.dept||'-'}</td>
+        <td>${e.role||'-'}</td>
+        <td class="mono">${e.code}</td>
+        <td>${(e.faces||[]).length}</td>
+        <td><button class="btn err" data-del="${e.id}">حذف</button></td>`;
+      empsBody.appendChild(tr);
+    });
+
+  empsBody.querySelectorAll('[data-edit]').forEach(b=>{
+    b.addEventListener('click',()=>{
+      const e=state.employees.find(x=>x.id===b.dataset.edit); if(!e) return;
+      selectedEmpId=e.id;
+      empName.value=e.name||''; empDept.value=e.dept||''; empRole.value=e.role||''; empPhone.value=e.phone||''; empCode.value=e.code||'';
+      window.scrollTo({top:0,behavior:'smooth'});
+    });
+  });
+  empsBody.querySelectorAll('[data-del]').forEach(b=>{
+    b.addEventListener('click',()=>{
+      if(session.role!=='admin'){ alert('فقط المسؤول'); return; }
+      if(!confirm('حذف الموظف؟')) return;
+      state.employees=state.employees.filter(x=>x.id!==b.dataset.del);
+      saveState();
+    });
+  });
+
+  // قائمة التسجيل
+  const enrolEmp=document.getElementById('enrolEmp');
+  if(enrolEmp) enrolEmp.innerHTML = state.employees.map(e=>`<option value="${e.id}">${e.name} — ${e.code}</option>`).join('');
+}
+
+/* ============ HTTPS/الصلاحيات/الكاميرات ============ */
+function isSecureOrigin(){ return location.protocol==='https:' || location.hostname==='localhost' || location.hostname==='127.0.0.1'; }
+
+async function listCameras(selectEl){
+  try{
+    const devs=await navigator.mediaDevices.enumerateDevices();
+    const cams=devs.filter(d=>d.kind==='videoinput');
+    selectEl.innerHTML=cams.map((c,i)=>`<option value="${c.deviceId}">${c.label||'كاميرا '+(i+1)}</option>`).join('');
+    if(!cams.length){ selectEl.innerHTML='<option value="">لا توجد كاميرات</option>'; }
+  }catch{
+    selectEl.innerHTML='<option value="">اسمحي بالوصول للكاميرا أولاً</option>';
+  }
+}
+
+async function startStream(videoEl, deviceId){
+  const constraints = {
+    video: deviceId ? {deviceId: {exact: deviceId}} : {facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720}},
+    audio:false
+  };
+  const stream=await navigator.mediaDevices.getUserMedia(constraints);
+  videoEl.srcObject=stream;
+  await videoEl.play();
+  // انتظر أول إطار فعلي لضمان readiness
+  await new Promise(r=>{
+    if(videoEl.readyState>=2 && videoEl.videoWidth>0) return r();
+    const onCanPlay=()=>{ videoEl.removeEventListener('canplay',onCanPlay); r(); };
+    videoEl.addEventListener('canplay', onCanPlay);
+    setTimeout(r, 600); // أمان
+  });
+  return stream;
+}
+function stopStream(videoEl){ const s=videoEl.srcObject; if(s) s.getTracks().forEach(t=>t.stop()); videoEl.srcObject=null; }
+
+let modelsLoaded=false;
+async function ensureModels(baseUrl){
+  if(modelsLoaded) return;
+  await faceapi.nets.tinyFaceDetector.loadFromUri(baseUrl);
+  await faceapi.nets.faceLandmark68Net.loadFromUri(baseUrl);
+  await faceapi.nets.faceRecognitionNet.loadFromUri(baseUrl);
+  modelsLoaded=true;
+}
+
+/* ============ مسؤول: تسجيل بصمات + تشخيص ============ */
+const modelsUrl=document.getElementById('modelsUrl');
+const adLoadModels=document.getElementById('adLoadModels');
+const adWarmup=document.getElementById('adWarmup');
+const modelsStatus=document.getElementById('modelsStatus');
+const enrolVideo=document.getElementById('enrolVideo');
+const startEnroll=document.getElementById('startEnroll');
+const stopEnroll=document.getElementById('stopEnroll');
+const captureFace=document.getElementById('captureFace');
+const testDetect=document.getElementById('testDetect');
+const enrolMsg=document.getElementById('enrolMsg');
+const diag=document.getElementById('diag');
+const enrolCamera=document.getElementById('enrolCamera');
+
+adLoadModels?.addEventListener('click', async ()=>{
+  try{
+    modelsStatus.textContent='تحميل...';
+    await ensureModels(modelsUrl.value.trim());
+    modelsStatus.textContent='تم التحميل ✓';
+    renderDiag();
+  }catch(e){ modelsStatus.textContent='تعذر التحميل'; renderDiag(String(e)); }
+});
+adWarmup?.addEventListener('click', async ()=>{
+  if(!modelsLoaded){ alert('حمّلي النماذج أولاً'); return; }
+  try{
+    if(enrolVideo.readyState<2) await enrolVideo.play().catch(()=>{});
+    await faceapi.detectSingleFace(enrolVideo, new faceapi.TinyFaceDetectorOptions());
+    enrolMsg.textContent='تهيئة سريعة ✓';
+  }catch(e){ enrolMsg.textContent='فشل التهيئة (لا بأس)'; }
+});
+
+startEnroll?.addEventListener('click', async ()=>{
+  try{
+    if(!isSecureOrigin()){ alert('شغّلي عبر HTTPS أو localhost'); return; }
+    if(!modelsLoaded){ await ensureModels(modelsUrl.value.trim()); modelsStatus.textContent='تم التحميل ✓'; }
+    await listCameras(enrolCamera);
+    const deviceId=enrolCamera.value||undefined;
+    await startStream(enrolVideo, deviceId);
+    enrolMsg.textContent='الكاميرا تعمل — وجّهي الوجه للإطار.';
+    renderDiag();
+  }catch(e){ enrolMsg.textContent='تعذر تشغيل الكاميرا'; renderDiag(String(e)); }
+});
+stopEnroll?.addEventListener('click', ()=>{ stopStream(enrolVideo); enrolMsg.textContent=''; });
+
+captureFace?.addEventListener('click', async ()=>{
+  try{
+    if(enrolVideo.readyState<2 || enrolVideo.videoWidth===0){ enrolMsg.textContent='الفيديو لم يشتغل بعد — انتظري'; return; }
+    const empId=document.getElementById('enrolEmp').value;
+    const emp=state.employees.find(e=>e.id===empId); if(!emp){ enrolMsg.textContent='اختاري موظفاً'; return; }
+    const det=await faceapi.detectSingleFace(enrolVideo, new faceapi.TinyFaceDetectorOptions()).withFaceLandmarks().withFaceDescriptor();
+    if(!det){ enrolMsg.textContent='لم يتم العثور على وجه — حسّني الإضاءة/المسافة'; enrolMsg.className='hint danger'; return; }
+    const desc=Array.from(det.descriptor);
+    emp.faces=emp.faces||[]; emp.faces.push(desc);
+    saveState();
+    enrolMsg.textContent=`أُضيفت بصمة (الإجمالي: ${emp.faces.length})`; enrolMsg.className='hint success';
+  }catch(e){ enrolMsg.textContent='خطأ أثناء الالتقاط'; enrolMsg.className='hint danger'; }
+});
+
+testDetect?.addEventListener('click', async ()=>{
+  if(enrolVideo.readyState<2){ enrolMsg.textContent='شغّلي الكاميرا وانتظري الإطار الأول'; return; }
+  try{
+    const det=await faceapi.detectSingleFace(enrolVideo, new faceapi.TinyFaceDetectorOptions());
+    enrolMsg.textContent = det ? 'تم رصد وجه ✓' : 'لا يوجد وجه واضح';
+  }catch(e){ enrolMsg.textContent='خطأ في الرصد'; }
+});
+
+async function renderDiag(extra=''){
+  try{
+    const secure=window.isSecureContext;
+    let perm='unknown';
+    try{ const p=await (navigator.permissions?.query?.({name:'camera'})); perm=p?.state||'unknown'; }catch{}
+    let cams=0;
+    try{ const devs=await navigator.mediaDevices.enumerateDevices(); cams=devs.filter(d=>d.kind==='videoinput').length; }catch{}
+    const v=enrolVideo;
+    diag.textContent=
+`secureContext: ${secure}
+permission(camera): ${perm}
+cameras: ${cams}
+video.readyState: ${v.readyState}
+videoSize: ${v.videoWidth}x${v.videoHeight}
+modelsLoaded: ${modelsLoaded}
+error: ${extra||'-'}`;
+  }catch{ diag.textContent='تشخيص غير متاح'; }
+}
+
+/* ============ مستخدم: المسّاح ============ */
+const opLoadModels=document.getElementById('opLoadModels');
+const opStart=document.getElementById('opStart');
+const opStop=document.getElementById('opStop');
+const opVideo=document.getElementById('opVideo');
+const opMsg=document.getElementById('opMsg');
+const opThresh=document.getElementById('opThresh');
+const opCamera=document.getElementById('opCamera');
+
+opLoadModels?.addEventListener('click', async ()=>{
+  try{ await ensureModels(modelsUrl.value.trim()); opMsg.textContent='النماذج جاهزة ✓'; await listCameras(opCamera); }
+  catch(e){ opMsg.textContent='تعذر تحميل النماذج'; }
+});
+
+let opLoop=null; function endOpLoop(){ if(opLoop){ cancelAnimationFrame(opLoop); opLoop=null; } }
+opStart?.addEventListener('click', async ()=>{
+  try{
+    if(!isSecureOrigin()){ alert('شغّلي عبر HTTPS أو localhost'); return; }
+    if(!modelsLoaded){ await ensureModels(modelsUrl.value.trim()); }
+    await listCameras(opCamera);
+    const deviceId=opCamera.value||undefined;
+    await startStream(opVideo, deviceId);
+    opMsg.textContent='الكاميرا تعمل — ثبّتي الوجه ضمن الإطار.';
+    scanTick();
+  }catch(e){ opMsg.textContent='تعذر تشغيل الكاميرا'; }
+});
+opStop?.addEventListener('click', ()=>{ endOpLoop(); stopStream(opVideo); opMsg.textContent=''; });
+
+function euclid(a,b){ let s=0; for(let i=0;i<a.length;i++){ const d=a[i]-b[i]; s+=d*d; } return Math.sqrt(s); }
+function findBest(desc, thr){
+  let best=null, bestDist=Infinity;
+  const q=Array.from(desc);
+  for(const emp of state.employees){
+    const faces=emp.faces||[];
+    for(const f of faces){
+      const d=euclid(q,f);
+      if(d<bestDist){ bestDist=d; best=emp; }
+    }
+  }
+  if(best && bestDist<=thr) return {emp:best, dist:bestDist};
+  return {emp:null, dist:bestDist};
+}
+
+async function scanTick(){
+  endOpLoop();
+  const tick=async ()=>{
+    if(!opVideo.srcObject){ endOpLoop(); return; }
+    try{
+      const det=await faceapi.detectSingleFace(opVideo, new faceapi.TinyFaceDetectorOptions()).withFaceLandmarks().withFaceDescriptor();
+      if(det && det.descriptor){
+        const thr=Number(opThresh.value)||0.45;
+        const {emp, dist}=findBest(det.descriptor, thr);
+        if(emp){ onRecognized(emp, dist); await new Promise(r=>setTimeout(r,1500)); }
+        else opMsg.textContent=`لا تطابق (threshold ${thr})`;
+      }else{
+        opMsg.textContent='لا يوجد وجه واضح';
+      }
+    }catch(e){ opMsg.textContent='خطأ في المسح'; }
+    opLoop=requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+function onRecognized(emp, dist){
+  const today=toDateInputValue(new Date());
+  const [from,to]=dayBounds(today);
+  const todays=state.logs.filter(l=>l.empCode===emp.code && l.when>=from && l.when<to).sort((a,b)=>a.when-b.when);
+  const last=todays[todays.length-1];
+  const next=(last && last.type==='in')?'out':'in';
+  const entry={id:crypto.randomUUID(),empCode:emp.code,when:Date.now(),type:next,mode:'face'};
+  state.logs.push(entry); saveState();
+  opMsg.textContent=`${emp.name}: ${next==='in'?'دخول':'خروج'} — dist=${dist.toFixed(3)} — ${fmtDT(new Date(entry.when))}`;
+  renderOpLogs(); renderOpReport();
+}
+
+/* ============ سجلات/تقارير (المستخدم) ============ */
+const opLogsBody=document.getElementById('opLogsBody');
+const opLogsDate=document.getElementById('opLogsDate');
+const opExportCSV=document.getElementById('opExportCSV');
+const opReportDate=document.getElementById('opReportDate');
+const opReportBody=document.getElementById('opReportBody');
+const opRefreshReport=document.getElementById('opRefreshReport');
+const opExportReportCSV=document.getElementById('opExportReportCSV');
+
+function renderOpLogs(){
+  if(!opLogsBody) return;
+  const d=opLogsDate.value;
+  const [from,to]=dayBounds(d);
+  const rows=state.logs
+    .filter(l=>l.when>=from && l.when<to)
+    .sort((a,b)=>a.when-b.when)
+    .map(l=>{
+      const emp=state.employees.find(e=>e.code===l.empCode);
+      return `<tr><td>${fmtDT(new Date(l.when))}</td><td>${emp?emp.name:'-'}</td><td>${l.type==='in'?'دخول':'خروج'}</td><td><span class="pill">بصمة وجه</span></td></tr>`;
+    }).join('');
+  opLogsBody.innerHTML=rows||`<tr><td colspan="4" class="hint">لا سجلات</td></tr>`;
+}
+opExportCSV?.addEventListener('click', ()=>{
+  const d=opLogsDate.value; const [from,to]=dayBounds(d);
+  const lines=[['datetime','employee','code','type','mode']];
+  state.logs.filter(l=>l.when>=from && l.when<to).sort((a,b)=>a.when-b.when).forEach(l=>{
+    const emp=state.employees.find(e=>e.code===l.empCode);
+    lines.push([fmtDT(new Date(l.when)), emp?emp.name:'-', l.empCode, l.type, 'face']);
+  });
+  const csv=lines.map(r=>r.map(x=>`"${String(x).replace(/"/g,'""')}"`).join(',')).join('\n');
+  downloadBlob(new Blob([csv],{type:'text/csv;charset=utf-8'}),`logs-${d}.csv`);
+});
+
+function renderOpReport(){
+  if(!opReportBody) return;
+  const d=opReportDate.value;
+  const [from,to]=dayBounds(d);
+  const startParts=(state.settings.start||'08:00').split(':').map(Number);
+  const startBound=new Date(parseDateInput(d)); startBound.setHours(startParts[0],startParts[1]||0,0,0);
+  const graceMs=(Number(state.settings.grace)||0)*60000;
+
+  const rows=[];
+  state.employees.forEach((emp,i)=>{
+    const entries=state.logs.filter(l=>l.empCode===emp.code && l.when>=from && l.when<to).sort((a,b)=>a.when-b.when);
+    const firstIn=entries.find(e=>e.type==='in');
+    const lastOut=[...entries].reverse().find(e=>e.type==='out');
+    const total=minutesBetween(pairSessions(entries), from,to);
+    let delay=0; if(firstIn){ const allowed=startBound.getTime()+graceMs; delay=Math.max(0, Math.round((firstIn.when-allowed)/60000)); }
+    rows.push(`<tr><td>${i+1}</td><td>${emp.name}</td><td>${firstIn?fmtDT(new Date(firstIn.when)):'-'}</td><td>${lastOut?fmtDT(new Date(lastOut.when)):'-'}</td><td>${total}</td><td>${delay}</td></tr>`);
+  });
+  opReportBody.innerHTML=rows.join('')||`<tr><td colspan="6" class="hint">لا بيانات</td></tr>`;
+}
+opRefreshReport?.addEventListener('click', renderOpReport);
+opExportReportCSV?.addEventListener('click', ()=>{
+  const d=opReportDate.value;
+  const lines=[['#','employee','first_in','last_out','total_minutes','delay_minutes']];
+  [...opReportBody.querySelectorAll('tr')].forEach(tr=>{
+    const tds=[...tr.querySelectorAll('td')].map(td=>td.textContent.trim());
+    if(tds.length===6) lines.push(tds);
+  });
+  const csv=lines.map(r=>r.map(x=>`"${String(x).replace(/"/g,'""')}"`).join(',')).join('\n');
+  downloadBlob(new Blob([csv],{type:'text/csv;charset=utf-8'}),`report-${d}.csv`);
+});
+
+/* ============ سجلات/تقارير (مسؤول) ============ */
+const adLogsBody=document.getElementById('adLogsBody');
+const adLogsDate=document.getElementById('adLogsDate');
+const adExportCSV=document.getElementById('adExportCSV');
+const adReportDate=document.getElementById('adReportDate');
+const adReportBody=document.getElementById('adReportBody');
+const adRefreshReport=document.getElementById('adRefreshReport');
+const adExportReportCSV=document.getElementById('adExportReportCSV');
+
+function renderAdLogs(){
+  if(!adLogsBody) return;
+  const d=adLogsDate.value;
+  const [from,to]=dayBounds(d);
+  const rows=state.logs
+    .filter(l=>l.when>=from && l.when<to)
+    .sort((a,b)=>a.when-b.when)
+    .map(l=>{
+      const emp=state.employees.find(e=>e.code===l.empCode);
+      return `<tr><td>${fmtDT(new Date(l.when))}</td><td>${emp?emp.name:'-'}</td><td>${l.type==='in'?'دخول':'خروج'}</td><td><span class="pill">بصمة وجه</span></td></tr>`;
+    }).join('');
+  adLogsBody.innerHTML=rows||`<tr><td colspan="4" class="hint">لا سجلات</td></tr>`;
+}
+adExportCSV?.addEventListener('click', ()=>{
+  const d=adLogsDate.value; const [from,to]=dayBounds(d);
+  const lines=[['datetime','employee','code','type','mode']];
+  state.logs.filter(l=>whenInRange(l,from,to)).sort((a,b)=>a.when-b.when).forEach(l=>{
+    const emp=state.employees.find(e=>e.code===l.empCode);
+    lines.push([fmtDT(new Date(l.when)), emp?emp.name:'-', l.empCode, l.type, 'face']);
+  });
+  const csv=lines.map(r=>r.map(x=>`"${String(x).replace(/"/g,'""')}"`).join(',')).join('\n');
+  downloadBlob(new Blob([csv],{type:'text/csv;charset=utf-8'}),`logs-${d}.csv`);
+});
+function whenInRange(l,from,to){ return l.when>=from && l.when<to; }
+
+function renderAdReport(){
+  if(!adReportBody) return;
+  const d=adReportDate.value;
+  const [from,to]=dayBounds(d);
+  const startParts=(state.settings.start||'08:00').split(':').map(Number);
+  const startBound=new Date(parseDateInput(d)); startBound.setHours(startParts[0],startParts[1]||0,0,0);
+  const graceMs=(Number(state.settings.grace)||0)*60000;
+
+  const rows=[];
+  state.employees.forEach((emp,i)=>{
+    const entries=state.logs.filter(l=>whenInRange(l,from,to) && l.empCode===emp.code).sort((a,b)=>a.when-b.when);
+    const firstIn=entries.find(e=>e.type==='in');
+    const lastOut=[...entries].reverse().find(e=>e.type==='out');
+    const total=minutesBetween(pairSessions(entries), from,to);
+    let delay=0; if(firstIn){ const allowed=startBound.getTime()+graceMs; delay=Math.max(0, Math.round((firstIn.when-allowed)/60000)); }
+    rows.push(`<tr><td>${i+1}</td><td>${emp.name}</td><td>${firstIn?fmtDT(new Date(firstIn.when)):'-'}</td><td>${lastOut?fmtDT(new Date(lastOut.when)):'-'}</td><td>${total}</td><td>${delay}</td></tr>`);
+  });
+  adReportBody.innerHTML=rows.join('')||`<tr><td colspan="6" class="hint">لا بيانات</td></tr>`;
+}
+adRefreshReport?.addEventListener('click', renderAdReport);
+
+/* ============ إعدادات/نسخ احتياطي ============ */
+const startTime=document.getElementById('startTime');
+const endTime=document.getElementById('endTime');
+const graceMins=document.getElementById('graceMins');
+const saveSettings=document.getElementById('saveSettings');
+const pinAdmin=document.getElementById('pinAdmin');
+const pinOp=document.getElementById('pinOp');
+const savePins=document.getElementById('savePins');
+const exportBackup=document.getElementById('exportBackup');
+const importBackup=document.getElementById('importBackup');
+const wipeAll=document.getElementById('wipeAll');
+
+saveSettings?.addEventListener('click', ()=>{
+  if(session.role!=='admin'){ alert('فقط المسؤول'); return; }
+  state.settings.start=startTime.value||'08:00';
+  state.settings.end=endTime.value||'16:00';
+  state.settings.grace=Number(graceMins.value)||0;
+  saveState(); alert('تم حفظ الإعدادات');
+});
+savePins?.addEventListener('click', ()=>{
+  if(session.role!=='admin'){ alert('فقط المسؤول'); return; }
+  if(pinAdmin.value) state.settings.pins.admin=pinAdmin.value;
+  if(pinOp.value) state.settings.pins.operator=pinOp.value;
+  saveState(); alert('تم حفظ PINs');
+});
+exportBackup?.addEventListener('click', ()=>{
+  downloadBlob(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),'backup.json');
+});
+importBackup?.addEventListener('change', async (e)=>{
+  const f=e.target.files[0]; if(!f) return;
+  try{
+    const obj=JSON.parse(await f.text());
+    if(obj.employees && obj.logs && obj.settings){
+      state.employees=obj.employees.map(x=>({...x,faces:x.faces||[],photo:x.photo||null}));
+      state.logs=obj.logs; state.settings=obj.settings;
+      saveState(); alert('تم الاستيراد');
+    }else alert('نسخة غير صالحة');
+  }catch{ alert('تعذر قراءة الملف'); }
+  e.target.value='';
+});
+wipeAll?.addEventListener('click', ()=>{
+  if(session.role!=='admin'){ alert('فقط المسؤول'); return; }
+  if(!confirm('سيتم حذف كل البيانات محليًا. تأكيد؟')) return;
+  localStorage.removeItem(STORAGE_KEY); loadState(); saveState();
+});
+
+/* ============ مساعدات ============ */
+function downloadBlob(blob, filename){
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a'); a.href=url; a.download=filename; a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),500);
+}
+function refreshAllUI(){
+  const today=toDateInputValue(new Date());
+  const setIf=(id)=>{ const el=document.getElementById(id); if(el && !el.value) el.value=today; };
+  setIf('opLogsDate'); setIf('opReportDate'); setIf('adLogsDate'); setIf('adReportDate');
+
+  renderEmployees(); renderOpLogs(); renderOpReport(); renderAdLogs(); renderAdReport();
+}
+
+/* ============ إقلاع ============ */
+loadState();
+document.addEventListener('DOMContentLoaded', ()=>{
+  if(state.employees.length===0){
+    state.employees=[
+      {id:crypto.randomUUID(), name:'نور علي', dept:'تقنية معلومات', role:'مبرمجة', phone:'+9647...', code:'EMP-'+Math.random().toString(16).slice(2,8), faces:[], photo:null},
+      {id:crypto.randomUUID(), name:'زهراء ح.', dept:'المحاسبة', role:'محاسِبة', phone:'+9647...', code:'EMP-'+Math.random().toString(16).slice(2,8), faces:[], photo:null},
+    ];
+    saveState();
+  }
+  showOnly('login'); whoRole.textContent='-';
+  refreshAllUI();
+});
+</script>
+</body>
+</html>
